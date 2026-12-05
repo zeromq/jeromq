@@ -10,6 +10,7 @@ import java.nio.channels.Pipe;
 import java.nio.channels.SelectableChannel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 import zmq.util.Errno;
@@ -17,8 +18,7 @@ import zmq.util.Utils;
 
 //  This is a cross-platform equivalent to signal_fd. However, as opposed
 //  to signal_fd there can be at most one signal in the signaler at any
-//  given moment. Attempt to send a signal before receiving the previous
-//  one will result in undefined behaviour.
+//  given moment. Repeated sends before receiving the signal are coalesced.
 final class Signaler implements Closeable
 {
     private interface IoOperation<O>
@@ -35,6 +35,7 @@ final class Signaler implements Closeable
 
     // Selector.selectNow at every sending message doesn't show enough performance
     private final AtomicLong wcursor = new AtomicLong(0);
+    private final AtomicBoolean signalPending = new AtomicBoolean();
     private long             rcursor = 0;
 
     private final Errno errno;
@@ -127,18 +128,23 @@ final class Signaler implements Closeable
 
     void send()
     {
+        if (!signalPending.compareAndSet(false, true)) {
+            return;
+        }
+
         int nbytes = 0;
 
-        while (nbytes == 0) {
-            try {
+        try {
+            while (nbytes == 0) {
                 wdummy.get().clear();
                 nbytes = maksInterrupt(() -> w.write(wdummy.get()));
             }
-            catch (IOException e) {
-                throw new ZError.IOException(e);
-            }
+            wcursor.incrementAndGet();
         }
-        wcursor.incrementAndGet();
+        catch (IOException e) {
+            signalPending.set(false);
+            throw new ZError.IOException(e);
+        }
     }
 
     boolean waitEvent(long timeout)
@@ -211,6 +217,7 @@ final class Signaler implements Closeable
         }
         assert (nbytes == 1);
         rcursor++;
+        signalPending.set(false);
     }
 
     @Override
