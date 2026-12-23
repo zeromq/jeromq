@@ -1,7 +1,6 @@
 package zmq.socket.pubsub;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 import zmq.Msg;
@@ -39,19 +38,44 @@ public class Dist
         pipes = new ArrayList<>();
     }
 
+    //  Keep both reverse indices in sync when moving a partition boundary.
+    private void swap(int i, int j)
+    {
+        if (i == j) {
+            return;
+        }
+        Pipe left = pipes.get(i);
+        Pipe right = pipes.get(j);
+        pipes.set(i, right);
+        pipes.set(j, left);
+        right.setDistIndex(i);
+        left.setDistIndex(j);
+    }
+
+    private int indexOf(Pipe pipe)
+    {
+        int idx = pipe.getDistIndex();
+        return idx >= 0 && idx < pipes.size() && pipes.get(idx) == pipe ? idx : -1;
+    }
+
     //  Adds the pipe to the distributor object.
     public void attach(Pipe pipe)
     {
+        if (pipe.getDistIndex() != -1) {
+            throw new IllegalStateException("Pipe already attached to a distributor");
+        }
+        int last = pipes.size();
+        pipes.add(pipe);
+        pipe.setDistIndex(last);
+
         //  If we are in the middle of sending a message, we'll add new pipe
         //  into the list of eligible pipes. Otherwise we add it to the list
         //  of active pipes.
         if (more) {
-            pipes.add(pipe);
-            Collections.swap(pipes, eligible, pipes.size() - 1);
+            swap(eligible, last);
         }
         else {
-            pipes.add(pipe);
-            Collections.swap(pipes, active, pipes.size() - 1);
+            swap(active, last);
             active++;
         }
         eligible++;
@@ -61,7 +85,7 @@ public class Dist
     //  will send message also to this pipe.
     public void match(Pipe pipe)
     {
-        int idx = pipes.indexOf(pipe);
+        int idx = indexOf(pipe);
         //  If pipe is already matching do nothing.
         if (idx < matching) {
             return;
@@ -73,7 +97,7 @@ public class Dist
         }
 
         //  Mark the pipe as matching.
-        Collections.swap(pipes, idx, matching);
+        swap(idx, matching);
         matching++;
     }
 
@@ -83,39 +107,56 @@ public class Dist
         matching = 0;
     }
 
-    //  Removes the pipe from the distributor object.
+    //  Move a pipe past each partition it belongs to and return its new position.
+    private int deactivate(int idx)
+    {
+        if (idx < matching) {
+            matching--;
+            swap(idx, matching);
+            idx = matching;
+        }
+        if (idx < active) {
+            active--;
+            swap(idx, active);
+            idx = active;
+        }
+        if (idx < eligible) {
+            eligible--;
+            swap(idx, eligible);
+            idx = eligible;
+        }
+        return idx;
+    }
+
     public void terminated(Pipe pipe)
     {
-        //  Remove the pipe from the list; adjust number of matching, active and/or
-        //  eligible pipes accordingly.
-        if (pipes.indexOf(pipe) < matching) {
-            Collections.swap(pipes, pipes.indexOf(pipe), matching - 1);
-            matching--;
+        int idx = indexOf(pipe);
+        if (idx < 0) {
+            return;
         }
-        if (pipes.indexOf(pipe) < active) {
-            Collections.swap(pipes, pipes.indexOf(pipe), active - 1);
-            active--;
-        }
-        if (pipes.indexOf(pipe) < eligible) {
-            Collections.swap(pipes, pipes.indexOf(pipe), eligible - 1);
-            eligible--;
-        }
-        pipes.remove(pipe);
+        idx = deactivate(idx);
+        //  Remove from the end so no other indices shift.
+        int last = pipes.size() - 1;
+        swap(idx, last);
+        pipes.remove(last);
+        pipe.setDistIndex(-1);
     }
 
     //  Activates pipe that have previously reached high watermark.
     public void activated(Pipe pipe)
     {
         //  Move the pipe from passive to eligible state.
-        if (eligible < pipes.size()) {
-            Collections.swap(pipes, pipes.indexOf(pipe), eligible);
-            eligible++;
+        int idx = indexOf(pipe);
+        if (idx < eligible) {
+            return;
         }
+        swap(idx, eligible);
+        eligible++;
 
         //  If there's no message being sent at the moment, move it to
         //  the active state.
-        if (!more && active < pipes.size()) {
-            Collections.swap(pipes, eligible - 1, active);
+        if (!more) {
+            swap(eligible - 1, active);
             active++;
         }
     }
@@ -174,12 +215,7 @@ public class Dist
     private boolean write(Pipe pipe, Msg msg)
     {
         if (!pipe.write(msg)) {
-            Collections.swap(pipes, pipes.indexOf(pipe), matching - 1);
-            matching--;
-            Collections.swap(pipes, pipes.indexOf(pipe), active - 1);
-            active--;
-            Collections.swap(pipes, active, eligible - 1);
-            eligible--;
+            deactivate(pipe.getDistIndex());
             return false;
         }
         if (!msg.hasMore()) {

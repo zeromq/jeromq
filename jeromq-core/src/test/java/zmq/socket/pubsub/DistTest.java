@@ -9,6 +9,8 @@ import zmq.pipe.Pipe;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 
 public class DistTest
 {
@@ -144,5 +146,83 @@ public class DistTest
         dist.match(second);
         // second pipe is not a matching one
         assertThat(dist.matching(), is(1));
+    }
+
+    @Test
+    public void testOverlappingMatchesAfterSwaps()
+    {
+        Pipe[][] pairs = new Pipe[100][];
+        for (int i = 0; i < pairs.length; i++) {
+            pairs[i] = Pipe.pair(new ZObject[] {new Parent(), new Parent()}, new int[2], new boolean[2]);
+            dist.attach(pairs[i][0]);
+        }
+        //  Overlapping prefixes can select the same pipe more than once.
+        for (int i = pairs.length - 1; i >= 0; i--) {
+            dist.match(pairs[i][0]);
+        }
+        for (Pipe[] pair : pairs) {
+            dist.match(pair[0]);
+        }
+        assertThat(dist.matching(), is(pairs.length));
+        Msg msg = new Msg();
+        dist.sendToMatching(msg);
+        dist.unmatch();
+        for (Pipe[] pair : pairs) {
+            assertSame(msg, pair[1].read());
+            assertNull(pair[1].read());
+        }
+        assertNull(second.read());
+    }
+
+    @Test
+    public void testTerminationAndAttachBetweenFrames()
+    {
+        Pipe[] late = Pipe.pair(new ZObject[] {new Parent(), new Parent()}, new int[2], new boolean[2]);
+        dist.attach(second);
+        dist.match(second);
+        dist.match(first);
+        Msg head = new Msg();
+        head.setFlags(Msg.MORE);
+        dist.sendToMatching(head);
+        dist.attach(late[0]);
+        dist.terminated(second);
+
+        assertThat(dist.matching(), is(1));
+        assertThat(dist.active(), is(1));
+        assertThat(dist.eligible(), is(2));
+        Msg tail = new Msg();
+        dist.sendToMatching(tail);
+        dist.unmatch();
+        dist.match(late[0]);
+        Msg next = new Msg();
+        dist.sendToMatching(next);
+        assertSame(head, second.read());
+        assertSame(tail, second.read());
+        assertNull(second.read());
+        assertSame(next, late[1].read());
+        assertNull(late[1].read());
+    }
+
+    @Test
+    public void testRemovingInactivePipeKeepsMovedPipeReachable()
+    {
+        Pipe other = Pipe.pair(new ZObject[] {new Parent(), new Parent()}, new int[] {1, 0}, new boolean[2])[0];
+        dist.attach(second);
+        dist.attach(other);
+        second.write(new Msg());
+        other.write(new Msg());
+        dist.sendToAll(new Msg());
+        dist.unmatch();
+        assertThat(dist.eligible(), is(1));
+
+        //  The first failed write displaced the last pipe into the middle.
+        dist.terminated(other);
+        dist.activated(second);
+        dist.match(second);
+        dist.match(first);
+        assertThat(dist.matching(), is(2));
+        dist.attach(other);
+        dist.match(other);
+        assertThat(dist.matching(), is(3));
     }
 }
