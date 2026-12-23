@@ -83,6 +83,9 @@ public class Pipe extends ZObject
     //  Routing id of the writer. Used uniquely by the reader side.
     private int routingId;
 
+    //  Position in the outbound distributor, independent of the inbound queue.
+    private int distIndex = -1;
+
     //  Pipe's credential.
     private Blob credential;
 
@@ -180,6 +183,16 @@ public class Pipe extends ZObject
     public int getRoutingId()
     {
         return routingId;
+    }
+
+    public int getDistIndex()
+    {
+        return distIndex;
+    }
+
+    public void setDistIndex(int index)
+    {
+        distIndex = index;
     }
 
     public Blob getCredential()
