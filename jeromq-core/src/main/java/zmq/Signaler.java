@@ -37,6 +37,8 @@ final class Signaler implements Closeable
     private final AtomicLong wcursor = new AtomicLong(0);
     private long             rcursor = 0;
 
+    private volatile boolean closed = false;
+
     private final Errno errno;
     private final int   pid;
     private final Ctx   ctx;
@@ -90,6 +92,7 @@ final class Signaler implements Closeable
     @Override
     public void close() throws IOException
     {
+        closed = true;
         IOException exception = null;
         IoOperation<Object> op1 = () -> {
             r.close();
@@ -135,6 +138,11 @@ final class Signaler implements Closeable
                 nbytes = maksInterrupt(() -> w.write(wdummy.get()));
             }
             catch (IOException e) {
+                if (closed) {
+                    //  The receiver can take a command before it is signalled, and then close.
+                    //  There is nobody left to signal.
+                    return;
+                }
                 throw new ZError.IOException(e);
             }
         }
