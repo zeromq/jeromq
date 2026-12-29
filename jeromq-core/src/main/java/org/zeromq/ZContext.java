@@ -13,6 +13,7 @@ import org.zeromq.ZMQ.Context;
 import org.zeromq.ZMQ.Poller;
 import org.zeromq.ZMQ.Socket;
 
+import zmq.ZError;
 import zmq.util.Draft;
 import zmq.util.function.BiFunction;
 
@@ -31,6 +32,9 @@ public class ZContext implements Closeable
      * Reference to underlying Context object
      */
     private final Context context;
+
+    private final Object lifecycle = new Object();
+    private boolean destroying;
 
     /**
      * List of sockets managed by this ZContext
@@ -119,6 +123,10 @@ public class ZContext implements Closeable
      */
     public void destroy()
     {
+        // Wait for pending registrations, then prevent new ones while closing outside the lock.
+        synchronized (lifecycle) {
+            destroying = true;
+        }
         for (Socket socket : sockets) {
             socket.internalClose();
         }
@@ -154,13 +162,22 @@ public class ZContext implements Closeable
      */
     public Socket createSocket(SocketType type)
     {
-        // Create and register socket
-        Socket socket = new Socket(this, type);
-        socket.setRcvHWM(this.rcvhwm);
-        socket.setSndHWM(this.sndhwm);
-        socket.setLinger(this.linger);
-        sockets.add(socket);
-        return socket;
+        synchronized (lifecycle) {
+            checkOpen();
+            Socket socket = new Socket(this, type);
+            socket.setRcvHWM(this.rcvhwm);
+            socket.setSndHWM(this.sndhwm);
+            socket.setLinger(this.linger);
+            sockets.add(socket);
+            return socket;
+        }
+    }
+
+    private void checkOpen()
+    {
+        if (destroying) {
+            throw new ZError.CtxTerminatedException();
+        }
     }
 
     /**
@@ -289,12 +306,15 @@ public class ZContext implements Closeable
         if (! main) {
             throw new IllegalStateException("Shadow contexts don't cast shadows");
         }
-        ZContext context = new ZContext(this, ioThreads);
-        context.linger = linger;
-        context.sndhwm = sndhwm;
-        context.rcvhwm = rcvhwm;
-        context.pipehwm = pipehwm;
-        return context;
+        synchronized (lifecycle) {
+            checkOpen();
+            ZContext context = new ZContext(this, ioThreads);
+            context.linger = linger;
+            context.sndhwm = sndhwm;
+            context.rcvhwm = rcvhwm;
+            context.pipehwm = pipehwm;
+            return context;
+        }
     }
 
     /**
